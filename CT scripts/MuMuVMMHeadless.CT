@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CheatTable CheatEngineTableVersion="52">
+  <CheatEntries>
+    <CheatEntry>
+      <ID>0</ID>
+      <Description>"从者生命值"</Description>
+      <LastState Value="17398" Activated="1" RealAddress="C54FF16C"/>
+      <VariableType>4 Bytes</VariableType>
+      <Address>C54FF16C</Address>
+    </CheatEntry>
+    <CheatEntry>
+      <ID>1</ID>
+      <Description>"从者能量"</Description>
+      <LastState Value="10000" Activated="1" RealAddress="C54FF18C"/>
+      <VariableType>4 Bytes</VariableType>
+      <Address>C54FF18C</Address>
+    </CheatEntry>
+  </CheatEntries>
+  <UserdefinedSymbols/>
+  <LuaScript>-- ============================================================
+-- 从者结构修改（CE Lua Engine 内直接粘贴执行，无弹窗、无 decrease）
+-- 手动改 SERVANTS 里的 max_level / atk / flag 即可
+--   flag = false → 扫描串 "4:&lt;max_level&gt; 4p:&lt;atk&gt;"，base = 命中地址
+--   flag = true  → 扫描串 "4:&lt;max_level&gt; 4:* 4p:&lt;atk&gt;"，base = 命中地址 + 0x4
+-- ============================================================
+
+-- ---------- 1. 从者数据结构（入口：手动改这里） ----------
+--   max_level : 等级上限，对应扫描串 "4:&lt;max_level&gt;"
+--   atk       : 修改前的面板攻击力（定位用），对应 "4p:&lt;atk&gt;"
+--   flag      : 是否助战/驻站从者的标志位，决定扫描串与基准地址的取法
+local SERVANTS = {
+    { name = "从者", max_level = 100, atk = 14715, flag = false },
+    -- { name = "助战从者", max_level = 100, atk = 14947, flag = true },
+}
+
+-- ---------- 2. 助战分支常量 ----------
+local SUPPORT_GAP = "4:*" -- 等级上限与攻击力之间多出的未知 4 字节值
+local BASE_SHIFT  = 0x4  -- 助战命中地址 → 结构基准地址的右移量
+
+-- ---------- 3. 写入配置与偏移（相对 base） ----------
+local CONFIG = {
+    target_atk = 800000, -- 想写入的攻击力（与定位用的 atk 不是同一个值）
+    target_np  = 10000,  -- 想写入并锁定的 NP
+}
+
+local OFFSET = {
+    atk = 0x4,  -- 攻击力偏移
+    hp  = 0x10, -- 生命值偏移
+    np  = 0x30, -- NP 偏移
+}
+
+-- ---------- 4. 由数据结构拼回 CE 分组扫描串 ----------
+local build_ce_line = function(servant)
+    if servant.flag then
+        return string.format("4:%d %s 4p:%d", servant.max_level, SUPPORT_GAP, servant.atk)
+    end
+    return string.format("4:%d 4p:%d", servant.max_level, servant.atk)
+end
+
+-- ---------- 5. 定位从者结构（返回的是扫描串第一个值的命中地址） ----------
+local locate_servant = function(ce_line)
+    local scanner = createMemScan()
+    scanner.OnlyOneResult = true
+    scanner.firstScan(soExactValue, vtGrouped, rtTruncated, ce_line, "", 0, 0x00000001ffffffff, "",
+        fsmNotAligned,
+        "", true
+        , false, false, false)
+    scanner.waitTillDone()
+    -- if not found, result is nil
+    local result = scanner.getOnlyResult()
+    scanner.destroy() -- 老版本 CE 若不支持，删掉本行即可
+    return result
+end
+
+-- ---------- 6. 读写与锁定 ----------
+local write = function(address, new_value)
+    writeInteger(address, new_value)
+end
+
+local lock = function(address, hint)
+    local address_list = getAddressList()
+    local ce_record = address_list.createMemoryRecord()
+    ce_record.setDescription(hint)
+    ce_record.Address = address
+    ce_record.Active = true
+end
+
+local increase = function(name, atk_address, hp_address, np_address)
+    write(atk_address, CONFIG.target_atk)
+    lock(hp_address, name .. "生命值")
+    write(np_address, CONFIG.target_np)
+    lock(np_address, name .. "能量")
+end
+
+-- ---------- 7. 业务流程 ----------
+local increase_servant = function(servant)
+    local ce_line = build_ce_line(servant)
+    local hit = locate_servant(ce_line)
+    if hit == nil then
+        print(string.format("%s 信息不存在, 不能 increase（扫描串: %s）", servant.name, ce_line))
+        return
+    end
+    -- 助战串中间多了 4:*，命中点是等级上限，不能当 base
+    -- base 右移 0x4 后，base + OFFSET.atk(0x4) 正好落在 hit+0x8 的攻击力上
+    local shift = servant.flag and BASE_SHIFT or 0
+    local base = hit + shift
+    print(string.format("%s 定位成功 hit=0x%X base=0x%X (+%d) | %s | max_level=%d atk=%d | 扫描串=%s",
+        servant.name, hit, base, shift,
+        servant.flag and "助战" or "普通",
+        servant.max_level, servant.atk, ce_line))
+    increase(servant.name,
+        base + OFFSET.atk, -- 攻击力偏移地址
+        base + OFFSET.hp,  -- 生命值偏移地址
+        base + OFFSET.np)  -- NP 偏移地址
+    print(string.format("%s 已增强: ATK=%d, NP=%d, HP 已冻结", servant.name, CONFIG.target_atk, CONFIG.target_np))
+end
+
+-- ---------- 8. 入口 ----------
+for _, servant in ipairs(SERVANTS) do
+    increase_servant(servant)
+end
+
+</LuaScript>
+</CheatTable>
